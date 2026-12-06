@@ -81,7 +81,7 @@ Submit body: `{ exerciseId, userAnswer?, responseTimeMs?, hintUsed?, skipped?, s
   reusing it for a different word returns 409.
 - A skipped NEW word is scheduled at least one day out (no immediate re-queue).
 - `GET /api/review/today` reports `totalDue`/`newWords`/`reviewWords` from count
-  queries; only the returned `queue` is capped (30 items).
+  queries; only the returned `queue` is capped (20 items).
 
 ### Dashboard Endpoints
 

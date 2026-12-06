@@ -259,3 +259,11 @@
 ## Verification
 - `npm run build` — passes
 - `npm test` — 97/97 pass (serial, live Postgres)
+
+---
+
+## 2026-12-07 — Review queue cap reduced to 20
+- ✅ `QUEUE_LIMIT` 30 → 20 in `src/services/review.service.ts`; `NEW_WORD_LIMIT` stays 10
+- ✅ A review session returns up to 20 words total (at most 10 new; the rest are due/review words)
+- ✅ Updated the cap assertion in `test/integration/review.test.ts`
+- ✅ `docs/architecture.md` reflects the new cap

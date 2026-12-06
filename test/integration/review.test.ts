@@ -453,7 +453,7 @@ describe('Review API', () => {
       expect(res.status).toBe(200);
       expect(res.body.data.reviewWords).toBeGreaterThanOrEqual(31);
       expect(res.body.data.totalDue).toBeGreaterThanOrEqual(31);
-      expect(res.body.data.queue).toHaveLength(30);
+      expect(res.body.data.queue).toHaveLength(20);
     });
   });
 
