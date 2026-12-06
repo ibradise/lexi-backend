@@ -1,4 +1,5 @@
 import { prisma } from '../lib/prisma';
+import { computeCurrentStreak, toLocalDayKey } from './streak.service';
 
 export const getDashboard = async () => {
   const now = new Date();
@@ -13,6 +14,7 @@ export const getDashboard = async () => {
     weakestWords,
     reviewsToday,
     last7DaysReviews,
+    reviewDates,
   ] = await Promise.all([
     prisma.vocabularyWord.count({ where: { isArchived: false } }),
     prisma.learningState.groupBy({
@@ -47,6 +49,10 @@ export const getDashboard = async () => {
       where: { createdAt: { gte: sevenDaysAgo }, word: { isArchived: false } },
       _count: { _all: true },
     }),
+    prisma.reviewHistory.findMany({
+      where: { word: { isArchived: false } },
+      select: { createdAt: true },
+    }),
   ]);
 
   const statusMap: Record<string, number> = {};
@@ -78,6 +84,11 @@ export const getDashboard = async () => {
     },
   });
 
+  const currentStreak = computeCurrentStreak(
+    reviewDates.map((review) => toLocalDayKey(review.createdAt)),
+    now,
+  );
+
   return {
     todayReview: {
       due: dueWords,
@@ -99,7 +110,7 @@ export const getDashboard = async () => {
       mastered: statusMap['MASTERED'] || 0,
       reviewsToday,
       accuracyLast7Days,
-      currentStreak: 0,
+      currentStreak,
     },
   };
 };

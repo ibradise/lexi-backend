@@ -6,208 +6,108 @@
 
 > Before building: Read `../prd/WORKFLOW.md` → `../prd/requirements.md` → `../prd/architecture.md` → `docs/tasks.md` → `docs/architecture.md`
 
-## Phase 10: Rename `Review` model/table → `ReviewHistory`
+## Phase 14: Compute the current daily review streak
 
-**Status:** Done 2026-11-06 — migration applied, 56/56 tests pass.
-**Goal:** Rename the Prisma model and Postgres table `Review` → `ReviewHistory`, keeping all data and the public API behavior unchanged.
+**Status:** Done 2026-12-07 — implemented and verified; 97/97 tests pass.
+**Goal:** Replace the hardcoded `stats.currentStreak: 0` in `GET /api/dashboard` with a real count of consecutive days that have at least one review, derived from the existing `ReviewHistory` data. No schema change and no mobile code change (the app already displays `currentStreak`).
+
+### Current state (why it is broken)
+
+- `src/services/dashboard.service.ts` returns `currentStreak: 0` unconditionally.
+- `lexi-mobile` parses `stats.currentStreak` and renders it; there is no client-side computation.
+- `lexi-mobile/docs/api-contract.md` documents "`currentStreak` is currently always `0`".
+- `README.md` lists "`currentStreak` and timezone-aware daily stats" under "Not Done / Next".
+- There are no dashboard tests in `test/`.
 
 ### Decisions to confirm before building
-- [x] Model + table rename: `model Review` → `model ReviewHistory` (table defaults to `ReviewHistory`).
-- [x] Relation field name: **kept `reviews`** on `VocabularyWord`, so `GET /api/vocabulary/:id` still returns `reviews` (no API change).
-- [x] Keep API/domain names (`/api/review`, `submitReview`, `getReviewHistory`) as-is.
 
-### Schema (`prisma/schema.prisma`)
-- [x] Line 28: `reviews Review[]` → `reviews ReviewHistory[]`
-- [x] Line 53: `model Review {` → `model ReviewHistory {`
-- [x] Keep `@@index([wordId, createdAt])`; generated index/FK names change with the table
-- [x] Do NOT rename enums `ReviewResult` / `ExerciseType`
+- [x] **Streak definition:** a day counts when at least one `ReviewHistory` row exists for a
+      non-archived word on that local calendar day. `CORRECT`, `INCORRECT`, `PARTIAL`, and
+      `SKIPPED` all count (consistent with how `reviewsToday` counts reviews).
+- [x] **Today behavior:** if there is no review yet today but there was one yesterday, the
+      streak stays alive and is counted through yesterday; it resets to `0` only after a full
+      missed day. (Recommended; avoids showing `0` before today's first review.)
+- [x] **Timezone:** use the server's local date, exactly like the existing `todayStart` /
+      `sevenDaysAgo` in `dashboard.service.ts`. User-timezone-aware daily stats stay out of
+      scope for this phase (already tracked in `README.md`).
+- [x] **Data access:** fetch only `createdAt` (Prisma `select`) for non-archived reviews and
+      compute in Node; no raw SQL, no schema change. Accept the timestamp projection for the
+      single-user MVP and revisit only if the table grows large.
 
-### Migration (must preserve existing rows)
-- [x] `npx prisma migrate dev --create-only` was not possible (DB unreachable, `P1001`), so the migration was created manually: `prisma/migrations/20261106232606_rename_review_to_review_history`
-- [x] SQL uses renames (not drop/create):
-  ```sql
-  ALTER TABLE "Review" RENAME TO "ReviewHistory";
-  ALTER TABLE "ReviewHistory" RENAME CONSTRAINT "Review_pkey" TO "ReviewHistory_pkey";
-  ALTER INDEX "Review_wordId_createdAt_idx" RENAME TO "ReviewHistory_wordId_createdAt_idx";
-  ALTER TABLE "ReviewHistory" RENAME CONSTRAINT "Review_wordId_fkey" TO "ReviewHistory_wordId_fkey";
-  ```
-- [x] Verified index/constraint names against `prisma/migrations/20261010110512_init/migration.sql`
-- [x] **Apply:** `npx prisma migrate deploy` — applied successfully
-- [x] Regenerate client: `npx prisma generate`
-- [x] Do NOT edit existing migration files
+### Implementation
 
-### Code updates (Prisma client accessor `prisma.review` → `prisma.reviewHistory`)
-- [x] `src/services/review.service.ts` — `tx.review.create` → `tx.reviewHistory.create`
-- [x] `src/services/review.service.ts` — `prisma.review.findMany` → `prisma.reviewHistory.findMany`
-- [x] `src/services/review.service.ts` — `prisma.review.count` → `prisma.reviewHistory.count`
-- [x] `src/services/dashboard.service.ts` — `prisma.review.count` → `prisma.reviewHistory.count`
-- [x] `src/services/dashboard.service.ts` — `prisma.review.groupBy` → `prisma.reviewHistory.groupBy`
-- [x] `src/services/scoring.service.ts` — import/type `Review` → `ReviewHistory` (`ReviewSignals = Pick<ReviewHistory, ...>`)
-- [x] Relation-field refs left unchanged (`reviews` kept in `review.service.ts` and `vocabulary.service.ts`) — no API change
-- [x] No changes needed: controllers, routes, `types/ai.ts`, `prompts/ai.prompts.ts`, `lib/prisma.ts`
-- [x] Grep confirms no `prisma.review` / `tx.review` / `Review` type leftovers
+- [x] Add `src/services/streak.service.ts` with pure, testable helpers:
+  - `toLocalDayKey(date: Date): string` — `YYYY-MM-DD` from the local year/month/day, zero-padded.
+  - `addLocalDays(date: Date, days: number): Date` — calendar-day arithmetic that is DST-safe
+    (build from local components / `setDate`, not fixed 24h milliseconds).
+  - `computeCurrentStreak(dayKeys: Iterable<string>, now: Date): number`:
+    - return `0` when there are no keys;
+    - start from today if today has activity, else from yesterday if yesterday has activity,
+      else return `0`;
+    - walk backwards one local calendar day at a time while the key exists; return the count.
+- [x] In `src/services/dashboard.service.ts`:
+  - add `prisma.reviewHistory.findMany({ where: { word: { isArchived: false } }, select: { createdAt: true } })`
+    to the existing `Promise.all`;
+  - map rows through `toLocalDayKey`, call `computeCurrentStreak(..., now)`, and return the
+    result as `stats.currentStreak`;
+  - keep every other field and the existing `now` / `todayStart` values unchanged.
+- [x] Do not change the route, controller, Prisma schema, or response shape.
 
 ### Tests
-- [x] `test/unit/scoring.service.test.ts` — 15/15 pass
-- [x] `test/integration/review.test.ts` — pass
-- [x] `test/integration/vocabulary.test.ts` — pass
-- [x] Add regression check after migration: `GET /api/vocabulary/:id` includes `reviews` and `GET /api/review/history` works
-- [x] Note: integration tests need a live Postgres (`DATABASE_URL`)
+
+- [x] `test/unit/streak.service.test.ts` (pure, no DB):
+  - [x] no reviews → `0`
+  - [x] today only → `1`
+  - [x] today + yesterday + day before → `3`
+  - [x] yesterday only → `1` (streak still alive)
+  - [x] today only with a gap two days ago → `1`
+  - [x] yesterday + day before, today missing → `2`
+  - [x] activity only two days ago (today and yesterday missing) → `0`
+  - [x] duplicate day keys count once
+  - [x] month boundary (e.g. Jan 1) and year boundary (Dec 31 → Jan 1)
+  - [x] leap day (Feb 29) where the environment timezone supports it
+  - [x] `toLocalDayKey` zero-pads and maps 23:59 to its day and 00:00 to the next day
+- [x] `test/integration/dashboard.test.ts` (live Postgres, serial):
+  - [x] `GET /api/dashboard` returns `stats.currentStreak` as a non-negative integer.
+  - [x] after submitting a review today for a fresh word, `currentStreak >= 1`.
+  - [x] note: the shared test DB is not reset between tests, so assert `>=` for the global
+        value and rely on the unit tests for exact streak math.
 
 ### Docs
-- [x] `AGENTS.md` — `VocabularyWord → Review (1:N)` → `ReviewHistory`
-- [x] `docs/architecture.md` — table list/entities → `ReviewHistory`
-- [x] `docs/IMPLEMENTATION.md` — appended 2026-11-06 log entry
-- [x] `prd/` files not touched (backend-internal change)
+
+- [x] `docs/architecture.md` — document streak semantics under the dashboard section
+      (definition, today/yesterday behavior, server-local boundary).
+- [x] `docs/IMPLEMENTATION.md` — append a Phase 14 entry after building.
+- [x] `README.md` — remove `currentStreak` from "Not Done / Next" (keep
+      "timezone-aware daily stats").
+- [x] `lexi-mobile/docs/api-contract.md` — replace "currently always `0`" with the real
+      semantics.
+- [ ] Clear this task file only after explicit approval.
 
 ### Verification
-- [x] `npx prisma validate`
-- [x] `npx prisma migrate status` — all migrations applied
+
 - [x] `npm run build`
-- [x] `npm test` — 56/56 pass
-- [x] Row-count check after apply: migration is a data-preserving `ALTER TABLE ... RENAME`
-- [x] Manual: add word → submit review → `GET /api/vocabulary/:id` → `GET /api/review/history` → `GET /api/dashboard` (covered by integration tests)
+- [x] `npm test` (serial; needs a live Postgres) — 97/97 pass
+- [x] Manual: seed or submit reviews on consecutive local days → `GET /api/dashboard` shows
+      the expected `currentStreak`; skip a full day → it resets (covered by the dashboard
+      integration test for today and yesterday)
+- [x] No Prisma schema/migration changes; `npx prisma validate` unaffected
+
+### Acceptance criteria
+
+- `GET /api/dashboard` returns a computed `currentStreak` (no longer hardcoded).
+- Consecutive local days with at least one non-archived review produce that day count.
+- A fully missed day breaks the streak; the current day does not break it before it ends if
+  yesterday had activity.
+- Reviews of archived words are ignored.
+- Response shape and all other dashboard fields are unchanged.
+- `npm run build` and `npm test` pass.
 
 ### Notes / risks
-- Prisma rename detection is heuristic; always inspect the generated migration before applying
-- Forgetting to rename the FK constraint/index can cause drift on the next `migrate dev`
-- Keeping the relation field `reviews` is the only way to avoid changing the API response shape
 
----
-
-## Phase 11: Critical bug fixes (#1–#4)
-
-**Status:** Done 2026-11-06 — build passes, 56/56 tests pass.
-**Goal:** Fix the three core-integrity bugs plus the soft-delete re-add crash.
-
-### Task 1 — Deterministic review ordering
-- [x] `review.service.ts` `submitReview`: order the `reviews` relation by `[{ createdAt: 'asc' }, { id: 'asc' }]` so `slice(-10)` is truly the latest 10
-- [x] Regression test: insert reviews with explicit, out-of-order `createdAt`; assert the score uses the newest 10
-
-### Task 2 — Server-side answer validation
-- [x] `getExercises`: stable IDs from the original `aiData` index (assigned before shuffle)
-- [x] `POST /api/review/:wordId/submit` accepts `{ exerciseId, userAnswer?, responseTimeMs?, hintUsed, skipped? }`
-- [x] Server resolves the exercise from `aiData`, derives `CORRECT` / `INCORRECT` / `SKIPPED`
-- [x] Persist `correctAnswer` and `userAnswer`; feed the derived result into scoring + SM-2
-- [x] 409 when `aiData` is not ready; 400 for unknown/foreign `exerciseId`; 404 when archived
-- [x] Keep `correctAnswer` in the exercises response (instant client feedback)
-- [x] Update controller + review/vocabulary tests for the new contract
-
-### Task 3 — Archived-word guards
-- [x] `getWord`, `getExercises`, `regenerateAI`, `submitReview` return 404 for archived words
-- [x] `getReviewHistory` hides archived words
-- [x] Dashboard review counts (`reviewsToday`, `last7DaysReviews`) filter archived words
-- [x] Integration tests for all archived paths
-
-### Task 4 — Soft-delete re-add + Prisma error mapping
-- [x] Bulk add counts archived words as duplicates (no unique-constraint 500)
-- [x] `errorHandler` maps `P2002` → 409 and `P2025` → 404
-- [x] Tests: delete then bulk re-add → 202 + duplicate (no 500)
-
-### Verification
-- [x] `npm run build`
-- [x] `npm test` — 56/56 pass
-- [x] Manual: add → exercises → submit correct/wrong/skipped → detail/history/dashboard → delete → 404s (covered by integration tests)
-
----
-
-## Phase 12: Remaining bug fixes (#5–#9)
-
-**Status:** Done 2026-11-06 — build passes, 69/69 tests pass.
-**Goal:** Close the remaining issues from the backend audit (validation 500s, skip loop,
-double-submit, missing-AI contract, truncated queue counts).
-
-### Decisions
-- **#5** Malformed input → `400 VALIDATION_ERROR` (not 500): `page >= 1`, `limit` 1–100;
-  `order` ∈ `{asc, desc}`; `status` must be a `WordStatus`; `responseTimeMs` integer 0–60000;
-  `hintUsed`/`skipped` must be booleans when present; single-add enforces `MAX_WORD_LENGTH`.
-- **#6** `SKIPPED` uses `intervalDays = max(1, current)` so a NEW word returns tomorrow, not immediately.
-- **#7** Optional `submissionId` on submit, unique on `ReviewHistory`; a repeat returns the stored
-  result + current learning state; reuse for another word → 409.
-- **#8** `GET /api/vocabulary/:id/exercises` returns `409 AI_NOT_READY` when `aiData` is null
-  (consistent with submit).
-- **#9** Queue counts come from `count` queries; queue items stay capped at 30, new-word fetch cap 10.
-
-### Task 5 — Request validation
-- [x] `src/utils/query.ts`: strict positive-int parser with max (throws 400)
-- [x] `vocabulary.controller.ts`: validate `page`, `limit`, `order`, `status`, `search`; single-add length
-- [x] `review.controller.ts`: validate history pagination + submit body (`responseTimeMs`, booleans, `submissionId`)
-- [x] Tests: malformed query/body → 400
-
-### Task 6 — Skip scheduling
-- [x] `scoring.service.ts`: `SKIPPED` → `intervalDays = max(1, current)`
-- [x] Test: skipping a NEW word schedules it ≥1 day out
-
-### Task 7 — Submit idempotency
-- [x] Schema: `ReviewHistory.submissionId String? @unique` + migration
-- [x] `submitReview`: return existing review when `submissionId` already seen; 409 on word mismatch
-- [x] Tests: duplicate submit → one row, same result; cross-word reuse → 409
-
-### Task 8 — Missing-AI contract
-- [x] `getExercises`: `409 AI_NOT_READY` when `aiData` is null
-- [x] Test: PENDING word exercises → 409
-
-### Task 9 — Queue counts
-- [x] `getTodayReview`: `totalDue`/`newWords`/`reviewWords` from `count` queries
-- [x] Keep item cap (`QUEUE_LIMIT = 30`) and raise new-word fetch cap (`NEW_WORD_LIMIT = 10`)
-- [x] Test: >30 due → `totalDue` > 30 while `queue.length === 30`
-
-### Minor
-- [x] `scoring.service.ts`: `responseTimeMs ?? 5000` so a real `0` is respected
-
-### Verification
-- [x] `npm run build`
-- [x] `npm test`
-- [x] Docs: `AGENTS.md`, `docs/architecture.md`, `docs/IMPLEMENTATION.md`
-
----
-
-## Phase 13: Make knowledge scoring smart and PRD-aligned
-
-**Status:** Done 2026-11-06 — build passes, 77/77 tests pass, 619 scores backfilled.
-**Goal:** Make knowledge scoring the reliable core of the app: all five PRD signals,
-normalized, consistent skip handling, and a transparent breakdown.
-
-### Decisions
-- **Weights:** accuracy **45%**, interval **20%**, response time **15%**, hint **10%**,
-  repetition **10%** (accuracy stays dominant; adds the missing interval signal).
-- **Interval component:** `min(intervalDays / 30, 1)` (30-day cap, linear).
-- **Accuracy:** over the last 10 *answered* reviews; `SKIPPED` excluded (neutral).
-  `PARTIAL` counts as 0.5.
-- **Time / hint:** over the last 10 answered reviews; skip excluded.
-- **Repetition:** `min(answeredReviews / 8, 1)` (skip excluded).
-- **All components clamped to 0–1**; final score clamped to 0–1.
-- **`SKIPPED`** leaves the score unchanged for an established word (neutral) and still
-  schedules at least one day out.
-- **API:** submit response gains `scoreBreakdown` (backward-compatible).
-- **Backfill:** recompute existing `LearningState.knowledgeScore` from history.
-
-### Task 1 — Scoring engine
-- [x] Export `SCORE_WEIGHTS`, `INTERVAL_CAP_DAYS`, `RESPONSE_TIME_CAP_MS`
-- [x] `calculateScoreBreakdown(reviews, intervalDays)` → `{ score, breakdown }`
-- [x] Keep `calculateKnowledgeScore(reviews, intervalDays = 0)` as a wrapper
-- [x] Accuracy handles `CORRECT` / `PARTIAL` / `INCORRECT`; skip excluded
-- [x] Interval, time, hint, repetition components clamped to 0–1
-
-### Task 2 — Wire into review flow
-- [x] Compute the new interval first, then score with that interval
-- [x] Return `scoreBreakdown` from `submitReview`
-- [x] Verify skip does not move an established word's score
-
-### Task 3 — Backfill existing scores
-- [x] `src/scripts/recomputeScores.ts` recomputes from ordered history + current interval
-- [x] `npm run recompute-scores` and run it against the DB
-
-### Task 4 — Tests
-- [x] Unit: each component boundary (0, cap, >cap), partial accuracy, skip neutrality, clamping
-- [x] Integration: `scoreBreakdown` present and consistent; interval boosts score on correct;
-      skip leaves score unchanged
-
-### Task 5 — Docs
-- [x] `docs/architecture.md` scoring table + formula
-- [x] `AGENTS.md` knowledge scoring section
-- [x] `docs/IMPLEMENTATION.md` Phase 13 entry
-
-### Verification
-- [x] `npm run build`
-- [x] `npm test`
+- The shared integration DB is not reset between tests; keep exact-math assertions in the pure
+  unit tests.
+- If user-timezone accuracy becomes required, add a `tz` input and thread it through
+  `todayStart`, `sevenDaysAgo`, `reviewsToday`, and the streak together — do not special-case
+  only the streak.
+- Keep the streak backend-owned; do not compute it on the mobile side.

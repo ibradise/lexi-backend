@@ -235,3 +235,27 @@
 
 ## API Changes
 - `POST /api/review/:wordId/submit` response now includes `scoreBreakdown` (`accuracy`, `interval`, `responseTime`, `hint`, `repetition`)
+
+---
+
+## 2026-12-07 — Phase 14: Current daily review streak
+- ✅ Replaced the hardcoded `stats.currentStreak: 0` with a computed consecutive-day count from `ReviewHistory`
+- ✅ Added `src/services/streak.service.ts` with pure helpers: `toLocalDayKey`, `addLocalDays`, `computeCurrentStreak`
+- ✅ A day counts with at least one review of a non-archived word (any result). A fully missed day resets the
+  streak; if there is no review yet today but there was one yesterday, the streak stays alive through yesterday
+- ✅ Uses the server-local day boundary, consistent with the existing `todayStart` / `sevenDaysAgo`
+- ✅ Dashboard query projects only `createdAt`; no Prisma schema or migration changes
+- ✅ Unit tests: `test/unit/streak.service.test.ts` (17 cases, including month/year/leap-day boundaries)
+- ✅ Integration tests: `test/integration/dashboard.test.ts` (shape, today-only, and today+yesterday)
+- ✅ Docs: `docs/architecture.md`, `README.md`, `lexi-mobile/docs/api-contract.md`
+
+## API Changes
+- `GET /api/dashboard` `stats.currentStreak` is now computed instead of always `0` (same field name and type)
+
+## Notes
+- Timezone-aware daily stats remain future work; the streak uses the server's local date today
+- The dashboard loads `createdAt` for non-archived reviews; revisit with aggregation if the table grows large
+
+## Verification
+- `npm run build` — passes
+- `npm test` — 97/97 pass (serial, live Postgres)
