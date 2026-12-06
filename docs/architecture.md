@@ -81,13 +81,20 @@ Submit body: `{ exerciseId, userAnswer?, responseTimeMs?, hintUsed?, skipped?, s
   reusing it for a different word returns 409.
 - A skipped NEW word is scheduled at least one day out (no immediate re-queue).
 - `GET /api/review/today` reports `totalDue`/`newWords`/`reviewWords` from count
-  queries; only the returned `queue` is capped (30 items).
+  queries; only the returned `queue` is capped (20 items).
 
 ### Dashboard Endpoints
 
 ```
 GET    /api/dashboard               — Dashboard data
 ```
+
+`stats.currentStreak` is the number of consecutive local calendar days (server
+time) with at least one review of a non-archived word. Any result counts
+(`CORRECT`, `INCORRECT`, `PARTIAL`, `SKIPPED`). If there is no review yet today
+but there was one yesterday, the streak stays alive through yesterday and resets
+only after a fully missed day. The math lives in `src/services/streak.service.ts`
+and uses the same local-day boundary as `todayStart`/`sevenDaysAgo`.
 
 ---
 

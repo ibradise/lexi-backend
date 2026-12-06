@@ -189,7 +189,7 @@ const queueSelect = {
   },
 } satisfies Prisma.VocabularyWordSelect;
 
-const QUEUE_LIMIT = 30;
+const QUEUE_LIMIT = 20;
 const NEW_WORD_LIMIT = 10;
 
 export const getTodayReview = async () => {

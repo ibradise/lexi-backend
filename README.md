@@ -106,6 +106,6 @@ docs/            architecture, implementation log, task tracking
 - Rate limiting and request size limits
 - CI pipeline (build + tests)
 - Remaining PRD exercise types (currently `MULTIPLE_CHOICE` only)
-- `currentStreak` and timezone-aware daily stats
+- Timezone-aware daily stats
 - Production deploy hardening
 - Flutter mobile client
